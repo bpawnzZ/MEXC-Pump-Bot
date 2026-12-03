@@ -8,6 +8,8 @@ import logging
 import os
 from dotenv import load_dotenv
 
+import pumpapi
+
 # Load environment variables
 load_dotenv()
 
@@ -192,7 +194,13 @@ def process_tickers(tickers):
             logging.info("")
     return processed
 
-def main(once=False):
+def main(once=False, api=True):
+    server = None
+    if api and not once:
+        # Started before the first sample so a client can connect immediately; the snapshot is
+        # simply empty until cycle 1 lands.
+        server = pumpapi.serve()
+    cycle = 0
     while True:
         try:
             # One request returns every linear perp (no symbol list: 400 symbols = many requests)
@@ -201,6 +209,8 @@ def main(once=False):
         except Exception as e:
             logging.error(f"Error fetching ticker data: {e}")
             processed = 0
+        cycle += 1
+        _publish(cycle)
         if once:
             # A single sample can never show a change (prev == current on the first pass), so a
             # one-pass check would always print "0 groups" and prove nothing about the alert path.
@@ -210,12 +220,61 @@ def main(once=False):
                 processed = process_tickers(exchange.fetch_tickers())
             except Exception as e:
                 logging.error(f"Error fetching ticker data: {e}")
-            logging.info(f"Processed {processed} USDT perp tickers, {len(price_groups)} groups formed")
+            fired = _publish(cycle + 1)
+            logging.info(f"Processed {processed} USDT perp tickers, {len(price_groups)} groups formed, {fired} alert(s)")
             return 0
         time.sleep(10)  # Fetch data every 10 seconds
+
+
+def display_symbol(symbol):
+    """`BTC/USDT:USDT` (ccxt's settled perp) -> `BTC/USDT` (what a human and the API use)."""
+    return symbol.replace(':USDT', '')
+
+
+def snapshot_rows():
+    """One flat row per tracked symbol: what the API serves and what alert rules are tested against.
+
+    `price_changes` carries the per-sample delta; `price_groups` carries the running group (only
+    created once a symbol has tripped the print threshold), so a symbol with no group reports zeros
+    for the aggregate fields rather than being absent.
+    """
+    rows = []
+    for pc in price_changes:
+        group = price_groups.get(pc.symbol)
+        rows.append({
+            "symbol": display_symbol(pc.symbol),
+            "at": pc.event_time.isoformat(timespec="seconds"),
+            "last": pc.price,
+            "prev": pc.prev_price,
+            "open": pc.open,
+            "price_change_pct": round(pc.price_change_perc, 4),
+            "volume_change_pct": round(pc.volume_change_perc, 4),
+            "volume": pc.volume,
+            "ticks": group.tick_count if group else 0,
+            "total_price_change_pct": round(group.total_price_change, 4) if group else 0.0,
+            "relative_price_change_pct": round(group.relative_price_change, 4) if group else 0.0,
+            "total_volume_change_pct": round(group.total_volume_change, 4) if group else 0.0,
+        })
+    return rows
+
+
+def _publish(cycle):
+    """Hand the sample to the API: it swaps the snapshot, evaluates the filters and returns how
+    many alerts fired (each one already in the /events ring and on the stream)."""
+    try:
+        fired = pumpapi.publish(snapshot_rows(), cycle=cycle)
+    except Exception as e:  # the API must never take the scanner down
+        logging.error(f"alert evaluation failed: {e}")
+        return 0
+    for event in fired:
+        logging.info(colored(
+            f"ALERT {event['rule']}  {event['symbol']}  {event['field']}={event['value']} "
+            f"{event['op']} {event['threshold']}", attrs=["bold"]))
+    return len(fired)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Binance USDⓈ-M perp pump scanner")
     parser.add_argument("--once", action="store_true", help="two samples ~2s apart, print a summary and exit")
+    parser.add_argument("--no-api", action="store_true", help="do not start the HTTP/stream surface")
     args = parser.parse_args()
-    raise SystemExit(main(once=args.once))
+    raise SystemExit(main(once=args.once, api=not args.no_api))

@@ -54,3 +54,6 @@ GEMINI.md
 .hermes/*
 !.hermes/verify.sh
 # <<< hermes local artifacts <<<
+
+# runtime alert rules (written by pumpapi.py)
+filters.json
