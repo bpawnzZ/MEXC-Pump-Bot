@@ -1,3 +1,4 @@
+import argparse
 import ccxt
 import datetime as dt
 from datetime import datetime
@@ -20,10 +21,12 @@ logging.basicConfig(
     ]
 )
 
-# MEXC API credentials
-# Initialize MEXC exchange
-mexc = ccxt.mexc({
+# Binance USDⓈ-M futures — direct access is geo-blocked (HTTP 451) from this host,
+# so every market-data call goes through the local SOCKS5 proxy.
+PROXY = os.getenv('PUMPBOT_PROXY', 'socks5h://127.0.0.1:1080')
+exchange = ccxt.binanceusdm({
     'enableRateLimit': True,
+    'socksProxy': PROXY,
 })
 
 # Configuration
@@ -82,11 +85,10 @@ class PriceGroup:
         self.isPrinted = True
         # Remove ':USDT' from the symbol name
         display_symbol = self.symbol.replace(':USDT', '')
-        # Format the symbol for the URL (replace '/' with '_')
-        formatted_symbol = display_symbol.replace('/', '_')
-        # Create the clickable link
-        clickable_link = f"https://futures.mexc.com/exchange/{formatted_symbol}?type=linear_swap"
-        
+        # Binance USDⓈ-M perp page, e.g. BTCUSDT
+        base = display_symbol.split('/')[0]
+        clickable_link = f"https://www.binance.com/en/futures/{base}USDT"
+
         link=f"\033]8;;{clickable_link}\033\\\033[4;34m{display_symbol}\033[0m\033]8;;\033\\"
         sym=f"Symbol: "
         # Build the output string
@@ -106,12 +108,15 @@ class PriceGroup:
             return 'green'
 
 def process_tickers(tickers):
+    processed = 0
     for symbol, ticker in tickers.items():
-        if not show_only_pair in symbol:
+        # binanceusdm also loads USDC/BTC/USD1-settled contracts — keep only USDT perps
+        if not symbol.endswith(f':{show_only_pair}'):
             continue
         # Check if required fields are not None
         if ticker.get('last') is None or ticker.get('open') is None or ticker.get('baseVolume') is None:
             continue  # Silently skip invalid data
+        processed += 1
         price = float(ticker['last'])
         total_trades = ticker['info'].get('count', 0)
         open = float(ticker['open'])
@@ -185,24 +190,32 @@ def process_tickers(tickers):
                     anyPrinted = True
         if anyPrinted:
             logging.info("")
+    return processed
 
-def main():
+def main(once=False):
     while True:
         try:
-            # Fetch all markets
-            markets = mexc.load_markets()
-            
-            # Filter markets to include only swap type
-            swap_tickers = {symbol: market for symbol, market in markets.items() if market.get('type') == 'swap'}
-            
-            # Fetch tickers for the filtered symbols
-            tickers = mexc.fetch_tickers(list(swap_tickers.keys()))
-            
-            # Process only the swap tickers
-            process_tickers(tickers)
+            # One request returns every linear perp (no symbol list: 400 symbols = many requests)
+            tickers = exchange.fetch_tickers()
+            processed = process_tickers(tickers)
         except Exception as e:
             logging.error(f"Error fetching ticker data: {e}")
+            processed = 0
+        if once:
+            # A single sample can never show a change (prev == current on the first pass), so a
+            # one-pass check would always print "0 groups" and prove nothing about the alert path.
+            # Take a second sample a moment later and report what moved.
+            time.sleep(2)
+            try:
+                processed = process_tickers(exchange.fetch_tickers())
+            except Exception as e:
+                logging.error(f"Error fetching ticker data: {e}")
+            logging.info(f"Processed {processed} USDT perp tickers, {len(price_groups)} groups formed")
+            return 0
         time.sleep(10)  # Fetch data every 10 seconds
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="Binance USDⓈ-M perp pump scanner")
+    parser.add_argument("--once", action="store_true", help="two samples ~2s apart, print a summary and exit")
+    args = parser.parse_args()
+    raise SystemExit(main(once=args.once))

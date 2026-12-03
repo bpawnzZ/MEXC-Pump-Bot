@@ -12,3 +12,45 @@ venv/
 # Ignore IDE files
 .vscode/
 .idea/
+
+# >>> hermes secrets guard >>>  (managed: hermes-repo-init)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.keystore
+*.jks
+*.kdbx
+id_rsa*
+id_ed25519*
+id_ecdsa*
+id_dsa*
+.netrc
+.npmrc
+.pypirc
+credentials*.json
+service-account*.json
+secrets/
+# <<< hermes secrets guard <<<
+
+# >>> hermes local artifacts — never published >>>  (managed: hermes-repo-init)
+openspec/
+AGENT.md
+AGENTS.md
+CLAUDE.md
+HERMES.md
+GEMINI.md
+.cursorrules
+.windsurfrules
+.claude/
+.codex/
+.kilocode/
+.aider*
+.serena/
+.claw/
+.hermes/*
+!.hermes/verify.sh
+# <<< hermes local artifacts <<<
